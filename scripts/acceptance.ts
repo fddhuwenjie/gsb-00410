@@ -48,6 +48,7 @@ async function main() {
   // 清空所有表，确保每次验收测试干净
   db.exec(`
     DELETE FROM export_indices;
+    DELETE FROM ticket_events;
     DELETE FROM return_records;
     DELETE FROM contract_versions;
     DELETE FROM clauses;
@@ -127,7 +128,7 @@ async function main() {
 
   // ====== 场景2: 必审条款未覆盖校验 ======
   console.log('\n[场景2] 必审条款未覆盖校验')
-  ticketService.assignTicket(validTicketId, '王法务')
+  ticketService.assignTicket(validTicketId, '王法务', '主管A')
 
   // 修改第一个必审条款
   const clauses = clauseService.getClauses(validTicketId, {}) as AnyRecord[]
@@ -189,7 +190,7 @@ async function main() {
     ],
   }) as AnyRecord
   const returnTicketId = ticketSimpleReturn.id as string
-  ticketService.assignTicket(returnTicketId, '李法务')
+  ticketService.assignTicket(returnTicketId, '李法务', '主管A')
 
   // 先审阅所有条款（修改内容，确保与初始版本有差异）
   const simpleReturnClausesInit = clauseService.getClauses(returnTicketId, {}) as AnyRecord[]
@@ -245,7 +246,7 @@ async function main() {
     ],
   }) as AnyRecord
   const highRiskTicketId = ticketHighRisk.id as string
-  ticketService.assignTicket(highRiskTicketId, '张法务')
+  ticketService.assignTicket(highRiskTicketId, '张法务', '主管A')
   const highRiskClauses = clauseService.getClauses(highRiskTicketId, {}) as AnyRecord[]
 
   // 将第一条设为高风险，但状态不是"已关闭"
@@ -276,7 +277,7 @@ async function main() {
 
   // 尝试归档，应该被拒绝（有高风险条款状态是"已修改"而非"已关闭"）
   assertThrows(
-    () => ticketService.archiveTicket(highRiskTicketId),
+    () => ticketService.archiveTicket(highRiskTicketId, '主管A'),
     '高风险条款未关闭时归档应拒绝',
     '高风险条款未关闭',
   )
@@ -293,14 +294,14 @@ async function main() {
 
   // 更新条款后状态会变成"审阅中"，需要重新提交
   ticketService.submitTicket(highRiskTicketId, '测试人员')
-  const archived = ticketService.archiveTicket(highRiskTicketId) as AnyRecord
+  const archived = ticketService.archiveTicket(highRiskTicketId, '主管A') as AnyRecord
   assert(archived.status === '已归档', '高风险条款关闭后可以归档', `expected 已归档, got ${archived.status}`)
 
   // ====== 场景6: 归档后禁止修改 ======
   console.log('\n[场景6] 归档后禁止修改')
 
   assertThrows(
-    () => ticketService.assignTicket(highRiskTicketId, '新法务'),
+    () => ticketService.assignTicket(highRiskTicketId, '新法务', '主管A'),
     '已归档合同分配法务应拒绝',
     '已归档',
   )

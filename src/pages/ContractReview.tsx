@@ -4,6 +4,7 @@ import { UserPlus, Send, RotateCcw, Archive, ChevronDown, ChevronUp, Loader2, Al
 import { useStore } from '@/store/useStore';
 import StatusBadge from '@/components/StatusBadge';
 import RiskBadge from '@/components/RiskBadge';
+import EventTimeline from '@/components/EventTimeline';
 import type { RiskLevel, ClauseStatus } from '@/types';
 
 const riskLevels: RiskLevel[] = ['高', '中', '低', '无'];
@@ -21,9 +22,9 @@ export default function ContractReview() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const {
-    currentTicket, clauses, loading, error,
+    currentTicket, clauses, events, operatorName, loading, error,
     fetchTicketById, fetchClauses, updateClause,
-    assignTicket, submitReview, returnTicket, archiveTicket, clearError,
+    assignTicket, submitReview, returnTicket, archiveTicket, fetchEvents, clearError,
   } = useStore();
 
   const [riskFilter, setRiskFilter] = useState<string>('');
@@ -39,6 +40,7 @@ export default function ContractReview() {
     if (id) {
       fetchTicketById(id);
       fetchClauses(id);
+      fetchEvents(id);
     }
   }, [id]);
 
@@ -164,6 +166,8 @@ export default function ContractReview() {
         </div>
       </div>
 
+      <EventTimeline events={events} />
+
       <div className="bg-white rounded-lg shadow-sm border border-gray-100 p-4">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-3">
@@ -260,8 +264,9 @@ export default function ContractReview() {
               <button onClick={() => setShowAssignModal(false)} className="p-1 rounded hover:bg-gray-100"><X className="w-5 h-5" /></button>
             </div>
             <div className="px-6 py-4">
-              <label className="block text-sm font-medium text-gray-700 mb-1">法务人员姓名</label>
+              <label className="block text-sm font-medium text-gray-700 mb-1">法务人员姓名（被分配人）</label>
               <input value={assignee} onChange={(e) => setAssignee(e.target.value)} className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-[#1e3a5f]/20 outline-none" placeholder="请输入法务人员姓名" />
+              <p className="mt-2 text-xs text-gray-400">本次分配操作人：{operatorName || '未填写（请先在页面顶部填写当前操作人）'}</p>
             </div>
             <div className="flex justify-end gap-3 px-6 py-4 border-t border-gray-100">
               <button onClick={() => setShowAssignModal(false)} className="px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 rounded-lg">取消</button>

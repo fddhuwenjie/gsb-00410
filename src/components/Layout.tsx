@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
-import { Scale, FileText, Search, BarChart3, GitCompare, FileDown, Menu, X } from 'lucide-react';
+import { Scale, FileText, Search, BarChart3, GitCompare, FileDown, Menu, X, UserCircle2 } from 'lucide-react';
+import { useStore } from '@/store/useStore';
 
 const navItems = [
   { to: '/', icon: FileText, label: '工单管理' },
@@ -12,6 +13,7 @@ const navItems = [
 
 export default function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const { operatorName, setOperatorName } = useStore();
 
   return (
     <div className="flex h-screen overflow-hidden bg-[#f8f9fa]">
@@ -56,7 +58,19 @@ export default function Layout() {
           >
             {sidebarOpen ? <X className="w-5 h-5 text-gray-600" /> : <Menu className="w-5 h-5 text-gray-600" />}
           </button>
-          <div className="ml-4 text-sm text-gray-500">法律合同条款审阅工单管理系统</div>
+          <div className="ml-4 text-sm text-gray-500 hidden sm:block">法律合同条款审阅工单管理系统</div>
+          <div className="ml-auto flex items-center gap-2">
+            <UserCircle2 className="w-5 h-5 text-[#1e3a5f]" />
+            <input
+              value={operatorName}
+              onChange={(e) => setOperatorName(e.target.value)}
+              placeholder="当前操作人姓名（必填）"
+              className={`w-48 px-3 py-1.5 text-sm border rounded-lg outline-none focus:ring-2 focus:ring-[#1e3a5f]/20 ${
+                operatorName ? 'border-gray-200' : 'border-red-300 bg-red-50'
+              }`}
+              title="执行分配、审阅、提交、退回、归档等操作前必须填写实际操作人"
+            />
+          </div>
         </header>
         <main className="flex-1 overflow-auto p-6">
           <Outlet />
