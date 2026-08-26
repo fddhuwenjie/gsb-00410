@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Ticket, Clause, ContractVersion, VersionDiff, DashboardStats, ReportData, TicketStatus, ContractType, RiskLevel, ClauseStatus } from '@/types';
+import type { Ticket, Clause, ContractVersion, VersionDiff, DashboardStats, ReportData, TicketStatus, ContractType, RiskLevel, ClauseStatus, TicketEvent } from '@/types';
 
 const API_BASE = '/api';
 
@@ -170,6 +170,27 @@ function mapReportData(raw: Record<string, unknown>): ReportData {
   };
 }
 
+function mapTicketEvent(raw: Record<string, unknown>): TicketEvent {
+  const t = transformKeys<Record<string, unknown>>(raw);
+  let metadata: Record<string, unknown> = {};
+  try {
+    metadata = typeof t.metadata === 'string' ? JSON.parse(t.metadata as string) : (t.metadata as Record<string, unknown>) || {};
+  } catch {
+    metadata = {};
+  }
+  return {
+    id: t.id as string,
+    ticketId: t.ticketId as string,
+    eventType: t.eventType as TicketEvent['eventType'],
+    operator: t.operator as string,
+    occurredAt: t.occurredAt as string,
+    beforeStatus: (t.beforeStatus as string | null) ?? null,
+    afterStatus: (t.afterStatus as string | null) ?? null,
+    detail: (t.detail as string) || '',
+    metadata,
+  };
+}
+
 interface StoreState {
   tickets: Ticket[];
   currentTicket: Ticket | null;
@@ -178,6 +199,8 @@ interface StoreState {
   versionDiff: VersionDiff | null;
   dashboardStats: DashboardStats | null;
   reportData: ReportData | null;
+  events: TicketEvent[];
+  operator: string;
   loading: boolean;
   error: string | null;
 
@@ -199,6 +222,9 @@ interface StoreState {
   fetchDashboardStats: () => Promise<void>;
   fetchReportData: (ticketId: string) => Promise<void>;
 
+  fetchTicketEvents: (ticketId: string) => Promise<void>;
+
+  setOperator: (name: string) => void;
   clearError: () => void;
 }
 
@@ -222,6 +248,8 @@ export const useStore = create<StoreState>((set, get) => ({
   versionDiff: null,
   dashboardStats: null,
   reportData: null,
+  events: [],
+  operator: localStorage.getItem('contract_review_operator') || '',
   loading: false,
   error: null,
 
@@ -285,11 +313,20 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 
   archiveTicket: async (id) => {
+    const operator = get().operator.trim();
+    if (!operator) {
+      set({ error: '请先在顶部设置当前操作人' });
+      return;
+    }
     set({ loading: true, error: null });
     try {
-      await apiFetch(`/tickets/${id}/archive`, { method: 'PUT' });
+      await apiFetch(`/tickets/${id}/archive`, {
+        method: 'PUT',
+        body: JSON.stringify({ operator }),
+      });
       await get().fetchTicketById(id);
       await get().fetchTickets();
+      await get().fetchTicketEvents(id);
       set({ loading: false });
     } catch (e) {
       const message = e instanceof Error ? e.message : '请求失败';
@@ -298,14 +335,20 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 
   assignTicket: async (id, assignee) => {
+    const operator = get().operator.trim();
+    if (!operator) {
+      set({ error: '请先在顶部设置当前操作人' });
+      return;
+    }
     set({ loading: true, error: null });
     try {
       await apiFetch(`/tickets/${id}/assign`, {
         method: 'PUT',
-        body: JSON.stringify({ assignee }),
+        body: JSON.stringify({ assignee, operator }),
       });
       await get().fetchTicketById(id);
       await get().fetchTickets();
+      await get().fetchTicketEvents(id);
       set({ loading: false });
     } catch (e) {
       const message = e instanceof Error ? e.message : '请求失败';
@@ -331,9 +374,14 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 
   updateClause: async (ticketId, clauseId, data) => {
+    const operator = get().operator.trim();
+    if (!operator) {
+      set({ error: '请先在顶部设置当前操作人' });
+      return;
+    }
     set({ error: null });
     try {
-      const payload: Record<string, unknown> = { reviewer: 'current_user' };
+      const payload: Record<string, unknown> = { reviewer: operator };
       if (data.riskLevel !== undefined) payload.risk_level = data.riskLevel;
       if (data.reviewOpinion !== undefined) payload.review_opinion = data.reviewOpinion;
       if (data.responsibleParty !== undefined) payload.responsible_party = data.responsibleParty;
@@ -345,6 +393,8 @@ export const useStore = create<StoreState>((set, get) => ({
       const updated = mapClause(raw);
       const clauses = get().clauses.map((c) => (c.id === clauseId ? updated : c));
       set({ clauses });
+      await get().fetchTicketById(ticketId);
+      await get().fetchTicketEvents(ticketId);
     } catch (e) {
       const message = e instanceof Error ? e.message : '请求失败';
       set({ error: message });
@@ -375,14 +425,20 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 
   submitReview: async (ticketId) => {
+    const operator = get().operator.trim();
+    if (!operator) {
+      set({ error: '请先在顶部设置当前操作人' });
+      return;
+    }
     set({ loading: true, error: null });
     try {
       await apiFetch(`/tickets/${ticketId}/submit`, {
         method: 'PUT',
-        body: JSON.stringify({ submittedBy: 'current_user' }),
+        body: JSON.stringify({ submittedBy: operator }),
       });
       await get().fetchTicketById(ticketId);
       await get().fetchTickets();
+      await get().fetchTicketEvents(ticketId);
       set({ loading: false });
     } catch (e) {
       const message = e instanceof Error ? e.message : '请求失败';
@@ -391,14 +447,20 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 
   returnTicket: async (ticketId, reason) => {
+    const operator = get().operator.trim();
+    if (!operator) {
+      set({ error: '请先在顶部设置当前操作人' });
+      return;
+    }
     set({ loading: true, error: null });
     try {
       await apiFetch(`/tickets/${ticketId}/return`, {
         method: 'PUT',
-        body: JSON.stringify({ reason, returnedBy: 'current_user' }),
+        body: JSON.stringify({ reason, returnedBy: operator }),
       });
       await get().fetchTicketById(ticketId);
       await get().fetchTickets();
+      await get().fetchTicketEvents(ticketId);
       set({ loading: false });
     } catch (e) {
       const message = e instanceof Error ? e.message : '请求失败';
@@ -426,6 +488,23 @@ export const useStore = create<StoreState>((set, get) => ({
       const message = e instanceof Error ? e.message : '请求失败';
       set({ error: message, loading: false });
     }
+  },
+
+  fetchTicketEvents: async (ticketId) => {
+    try {
+      const raw = await apiFetch<Record<string, unknown>[]>(`/tickets/${ticketId}/events`);
+      const events = (raw || []).map(mapTicketEvent);
+      set({ events });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : '请求失败';
+      set({ error: message });
+    }
+  },
+
+  setOperator: (name: string) => {
+    const trimmed = name.trim();
+    localStorage.setItem('contract_review_operator', trimmed);
+    set({ operator: trimmed });
   },
 
   clearError: () => set({ error: null }),

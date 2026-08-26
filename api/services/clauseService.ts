@@ -1,4 +1,5 @@
 import db from '../db/database.js'
+import { insertEvent } from './eventService.js'
 
 interface ClauseFilters {
   riskLevel?: string
@@ -40,6 +41,8 @@ export function getClauses(ticketId: string, filters: ClauseFilters = {}) {
 }
 
 export function updateClause(ticketId: string, clauseId: string, data: UpdateClauseData) {
+  if (!data.reviewer || !data.reviewer.trim()) throw new Error('请指定操作人')
+
   const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketId) as Record<string, unknown> | undefined
   if (!ticket) throw new Error('工单不存在')
 
@@ -60,21 +63,26 @@ export function updateClause(ticketId: string, clauseId: string, data: UpdateCla
   const fields: string[] = []
   const params: unknown[] = []
 
+  const changedFields: string[] = []
   if (data.risk_level !== undefined) {
     fields.push('risk_level = ?')
     params.push(data.risk_level)
+    changedFields.push('风险等级')
   }
   if (data.review_opinion !== undefined) {
     fields.push('review_opinion = ?')
     params.push(data.review_opinion)
+    changedFields.push('审阅意见')
   }
   if (data.responsible_party !== undefined) {
     fields.push('responsible_party = ?')
     params.push(data.responsible_party)
+    changedFields.push('负责方')
   }
   if (data.clause_status !== undefined) {
     fields.push('clause_status = ?')
     params.push(data.clause_status)
+    changedFields.push('条款状态')
   }
 
   fields.push('reviewed_at = ?')
@@ -84,15 +92,38 @@ export function updateClause(ticketId: string, clauseId: string, data: UpdateCla
 
   params.push(clauseId)
 
-  db.prepare(`UPDATE clauses SET ${fields.join(', ')} WHERE id = ?`).run(...params)
+  const beforeStatus = ticket.status as string
+  const needStatusChange = beforeStatus === '已分配' || beforeStatus === '待确认'
+  const afterStatus = needStatusChange ? '审阅中' : beforeStatus
 
-  if (ticket.status === '已分配' || ticket.status === '待确认') {
-    db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?')
-      .run('审阅中', now, ticketId)
-  } else {
-    db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?')
-      .run(now, ticketId)
-  }
+  const transaction = db.transaction(() => {
+    db.prepare(`UPDATE clauses SET ${fields.join(', ')} WHERE id = ?`).run(...params)
+
+    if (needStatusChange) {
+      db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?')
+        .run('审阅中', now, ticketId)
+    } else {
+      db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?')
+        .run(now, ticketId)
+    }
+
+    insertEvent({
+      ticketId,
+      eventType: '条款审阅修改',
+      operator: data.reviewer,
+      beforeStatus,
+      afterStatus,
+      detail: `第${clause.clause_index}条 ${clause.clause_title}：${changedFields.join('、') || '审阅'}已更新`,
+      metadata: {
+        clauseId,
+        clauseIndex: clause.clause_index,
+        clauseTitle: clause.clause_title,
+        changedFields,
+      },
+    })
+  })
+
+  transaction()
 
   return db.prepare('SELECT * FROM clauses WHERE id = ?').get(clauseId)
 }

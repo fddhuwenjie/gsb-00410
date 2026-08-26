@@ -2,10 +2,14 @@ import * as ticketService from '../api/services/ticketService.js'
 import * as clauseService from '../api/services/clauseService.js'
 import * as reportService from '../api/services/reportService.js'
 import * as dashboardService from '../api/services/dashboardService.js'
+import * as eventService from '../api/services/eventService.js'
+import { initSchema } from '../api/db/schema.js'
 import db from '../api/db/database.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+initSchema()
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -48,6 +52,7 @@ async function main() {
   // 清空所有表，确保每次验收测试干净
   db.exec(`
     DELETE FROM export_indices;
+    DELETE FROM ticket_events;
     DELETE FROM return_records;
     DELETE FROM contract_versions;
     DELETE FROM clauses;
@@ -127,7 +132,7 @@ async function main() {
 
   // ====== 场景2: 必审条款未覆盖校验 ======
   console.log('\n[场景2] 必审条款未覆盖校验')
-  ticketService.assignTicket(validTicketId, '王法务')
+  ticketService.assignTicket(validTicketId, '王法务', '管理员A')
 
   // 修改第一个必审条款
   const clauses = clauseService.getClauses(validTicketId, {}) as AnyRecord[]
@@ -189,7 +194,7 @@ async function main() {
     ],
   }) as AnyRecord
   const returnTicketId = ticketSimpleReturn.id as string
-  ticketService.assignTicket(returnTicketId, '李法务')
+  ticketService.assignTicket(returnTicketId, '李法务', '管理员A')
 
   // 先审阅所有条款（修改内容，确保与初始版本有差异）
   const simpleReturnClausesInit = clauseService.getClauses(returnTicketId, {}) as AnyRecord[]
@@ -245,7 +250,7 @@ async function main() {
     ],
   }) as AnyRecord
   const highRiskTicketId = ticketHighRisk.id as string
-  ticketService.assignTicket(highRiskTicketId, '张法务')
+  ticketService.assignTicket(highRiskTicketId, '张法务', '管理员A')
   const highRiskClauses = clauseService.getClauses(highRiskTicketId, {}) as AnyRecord[]
 
   // 将第一条设为高风险，但状态不是"已关闭"
@@ -276,7 +281,7 @@ async function main() {
 
   // 尝试归档，应该被拒绝（有高风险条款状态是"已修改"而非"已关闭"）
   assertThrows(
-    () => ticketService.archiveTicket(highRiskTicketId),
+    () => ticketService.archiveTicket(highRiskTicketId, '归档人C'),
     '高风险条款未关闭时归档应拒绝',
     '高风险条款未关闭',
   )
@@ -293,14 +298,14 @@ async function main() {
 
   // 更新条款后状态会变成"审阅中"，需要重新提交
   ticketService.submitTicket(highRiskTicketId, '测试人员')
-  const archived = ticketService.archiveTicket(highRiskTicketId) as AnyRecord
+  const archived = ticketService.archiveTicket(highRiskTicketId, '归档人C') as AnyRecord
   assert(archived.status === '已归档', '高风险条款关闭后可以归档', `expected 已归档, got ${archived.status}`)
 
   // ====== 场景6: 归档后禁止修改 ======
   console.log('\n[场景6] 归档后禁止修改')
 
   assertThrows(
-    () => ticketService.assignTicket(highRiskTicketId, '新法务'),
+    () => ticketService.assignTicket(highRiskTicketId, '新法务', '某人'),
     '已归档合同分配法务应拒绝',
     '已归档',
   )
@@ -373,6 +378,251 @@ async function main() {
   // 导出文件在磁盘上仍然存在
   const exportFilesAfter = fs.readdirSync(exportsDir).filter((f) => f.endsWith('.json'))
   assert(exportFilesAfter.length >= exportFilesBefore.length, '重启后导出文件仍在磁盘上', 'Export files missing after re-query')
+
+  // ====== 场景9: 工单操作时间线 ======
+  console.log('\n[场景9] 工单操作时间线')
+
+  const timelineTicket = ticketService.createTicket({
+    contract_name: '测试合同-时间线',
+    contract_amount: 500000,
+    party_a: '甲方公司',
+    party_b: '乙方公司',
+    contract_type: '服务合同',
+    clauses: [
+      { clause_title: '第一条', clause_content: '必审条款1', is_required: true },
+      { clause_title: '第二条', clause_content: '必审条款2', is_required: true },
+    ],
+  }) as AnyRecord
+  const timelineId = timelineTicket.id as string
+
+  // 创建工单本身不产生事件
+  let timelineEvents = eventService.getEventsByTicketId(timelineId) as AnyRecord[]
+  assert(timelineEvents.length === 0, '创建工单不产生时间线事件', `expected 0, got ${timelineEvents.length}`)
+
+  // 1. 分配（operator 是实际分配人，assignee 是被分配人）
+  ticketService.assignTicket(timelineId, '王法务', '管理员A')
+  timelineEvents = eventService.getEventsByTicketId(timelineId) as AnyRecord[]
+  assert(timelineEvents.length === 1, '分配后产生1条事件', `expected 1, got ${timelineEvents.length}`)
+  assert(timelineEvents[0].event_type === '分配', '事件类型为"分配"', `got ${timelineEvents[0].event_type}`)
+  assert(timelineEvents[0].before_status === '新建', '分配前状态为"新建"', `got ${timelineEvents[0].before_status}`)
+  assert(timelineEvents[0].after_status === '已分配', '分配后状态为"已分配"', `got ${timelineEvents[0].after_status}`)
+  assert(timelineEvents[0].operator === '管理员A', '分配事件操作者为实际分配人（管理员A）', `got ${timelineEvents[0].operator}`)
+  const assignMeta = JSON.parse(timelineEvents[0].metadata as string) as { assignee: string }
+  assert(assignMeta.assignee === '王法务', '分配事件metadata记录被分配人（王法务）', `got ${assignMeta.assignee}`)
+
+  // 2. 条款审阅修改
+  const timelineClauses = clauseService.getClauses(timelineId, {}) as AnyRecord[]
+  clauseService.updateClause(timelineId, timelineClauses[0].id as string, {
+    risk_level: '低',
+    review_opinion: '审阅意见',
+    responsible_party: '王法务',
+    clause_status: '已确认',
+    reviewer: '王法务',
+  })
+  timelineEvents = eventService.getEventsByTicketId(timelineId) as AnyRecord[]
+  assert(timelineEvents.length === 2, '条款审阅后产生2条事件', `expected 2, got ${timelineEvents.length}`)
+  assert(timelineEvents[1].event_type === '条款审阅修改', '事件类型为"条款审阅修改"', `got ${timelineEvents[1].event_type}`)
+  assert(timelineEvents[1].after_status === '审阅中', '条款修改后状态变为"审阅中"', `got ${timelineEvents[1].after_status}`)
+
+  // 3. 审阅剩余必审条款
+  clauseService.updateClause(timelineId, timelineClauses[1].id as string, {
+    risk_level: '中',
+    review_opinion: '审阅意见2',
+    responsible_party: '王法务',
+    clause_status: '已确认',
+    reviewer: '王法务',
+  })
+
+  // 4. 提交（应记录版本号）
+  ticketService.submitTicket(timelineId, '提交人A')
+  timelineEvents = eventService.getEventsByTicketId(timelineId) as AnyRecord[]
+  const submitEvent = timelineEvents.find((e) => e.event_type === '提交')
+  assert(!!submitEvent, '提交后存在"提交"事件', 'submit event not found')
+  assert(submitEvent!.after_status === '待确认', '提交后状态为"待确认"', `got ${submitEvent!.after_status}`)
+  const submitMeta = JSON.parse(submitEvent!.metadata as string) as { version: number }
+  assert(submitMeta.version === 2, '提交事件记录版本号为2', `got ${submitMeta.version}`)
+  assert((submitEvent!.detail as string).includes('第2版'), '提交事件说明包含版本', `got ${submitEvent!.detail}`)
+
+  // 5. 退回（应记录原因）
+  const returnReason = '条款风险描述不够详细，请补充'
+  ticketService.returnTicket(timelineId, returnReason, '审核人B')
+  timelineEvents = eventService.getEventsByTicketId(timelineId) as AnyRecord[]
+  const returnEvent = timelineEvents.find((e) => e.event_type === '退回')
+  assert(!!returnEvent, '退回后存在"退回"事件', 'return event not found')
+  assert(returnEvent!.after_status === '已退回', '退回后状态为"已退回"', `got ${returnEvent!.after_status}`)
+  assert(returnEvent!.detail === returnReason, '退回事件记录退回原因', `got ${returnEvent!.detail}`)
+  const returnMeta = JSON.parse(returnEvent!.metadata as string) as { reason: string }
+  assert(returnMeta.reason === returnReason, '退回事件metadata包含原因', `got ${returnMeta.reason}`)
+
+  // 6. 事件按时间顺序排列
+  const eventTypes = timelineEvents.map((e) => e.event_type)
+  const expectedOrder = ['分配', '条款审阅修改', '条款审阅修改', '提交', '退回']
+  assert(
+    JSON.stringify(eventTypes) === JSON.stringify(expectedOrder),
+    '事件按时间顺序排列',
+    `expected ${JSON.stringify(expectedOrder)}, got ${JSON.stringify(eventTypes)}`
+  )
+
+  // 7. 失败操作不产生事件
+  const eventsBeforeFail = timelineEvents.length
+  // 已退回状态下不允许分配
+  assertThrows(
+    () => ticketService.assignTicket(timelineId, '新法务', '某人'),
+    '已退回工单分配应失败',
+    '只有新建',
+  )
+  // 不允许退回（已退回状态）
+  assertThrows(
+    () => ticketService.returnTicket(timelineId, '再次退回', '测试'),
+    '已退回工单再次退回应失败',
+    '不允许退回',
+  )
+  // 必审条款未完成时提交失败（这里已经审阅了，但退回后未修改直接提交会失败）
+  assertThrows(
+    () => ticketService.submitTicket(timelineId, '提交人A'),
+    '退回后未修改直接提交应失败',
+    '未做任何修改',
+  )
+  let eventsAfterFail = eventService.getEventsByTicketId(timelineId) as AnyRecord[]
+  assert(
+    eventsAfterFail.length === eventsBeforeFail,
+    '失败操作不产生事件',
+    `expected ${eventsBeforeFail}, got ${eventsAfterFail.length}`
+  )
+
+  // 8. 修改后重新提交并归档
+  const returnClauses = clauseService.getClauses(timelineId, {}) as AnyRecord[]
+  returnClauses.forEach((c) => {
+    clauseService.updateClause(timelineId, c.id as string, {
+      risk_level: '低',
+      review_opinion: '已补充修改',
+      responsible_party: '王法务',
+      clause_status: '已确认',
+      reviewer: '王法务',
+    })
+  })
+  ticketService.submitTicket(timelineId, '提交人A')
+  ticketService.archiveTicket(timelineId, '归档人C')
+  timelineEvents = eventService.getEventsByTicketId(timelineId) as AnyRecord[]
+  const archiveEvent = timelineEvents[timelineEvents.length - 1]
+  assert(archiveEvent.event_type === '归档', '最后一条事件为"归档"', `got ${archiveEvent.event_type}`)
+  assert(archiveEvent.after_status === '已归档', '归档后状态为"已归档"', `got ${archiveEvent.after_status}`)
+  assert(archiveEvent.operator === '归档人C', '归档事件操作者为实际操作人（归档人C），非系统', `got ${archiveEvent.operator}`)
+  assert(archiveEvent.operator !== '系统', '归档事件操作者不得为"系统"', `got ${archiveEvent.operator}`)
+
+  // 9. 归档后禁止修改且不产生事件
+  const eventsBeforeArchiveFail = timelineEvents.length
+  assertThrows(
+    () => ticketService.assignTicket(timelineId, '新法务', '某人'),
+    '归档后分配应失败',
+    '已归档',
+  )
+  assertThrows(
+    () => ticketService.returnTicket(timelineId, '原因', '测试'),
+    '归档后退回应失败',
+    '已归档',
+  )
+  assertThrows(
+    () => ticketService.submitTicket(timelineId, '测试'),
+    '归档后提交应失败',
+    '已归档',
+  )
+  const archivedClause = clauseService.getClauses(timelineId, {})[0] as AnyRecord
+  assertThrows(
+    () =>
+      clauseService.updateClause(timelineId, archivedClause.id as string, {
+        risk_level: '中',
+        review_opinion: '尝试修改',
+        responsible_party: '测试',
+        clause_status: '已修改',
+        reviewer: '测试',
+      }),
+    '归档后修改条款应失败',
+    '已归档',
+  )
+  eventsAfterFail = eventService.getEventsByTicketId(timelineId) as AnyRecord[]
+  assert(
+    eventsAfterFail.length === eventsBeforeArchiveFail,
+    '归档后失败操作不产生事件',
+    `expected ${eventsBeforeArchiveFail}, got ${eventsAfterFail.length}`
+  )
+
+  // 10. 服务重启后记录仍可查询（重新查询验证持久化）
+  const persistedEvents = eventService.getEventsByTicketId(timelineId) as AnyRecord[]
+  assert(persistedEvents.length === timelineEvents.length, '重启后事件数量不变', `expected ${timelineEvents.length}, got ${persistedEvents.length}`)
+  assert(persistedEvents[0].event_type === '分配', '重启后首条事件仍为"分配"', `got ${persistedEvents[0].event_type}`)
+  assert(persistedEvents[persistedEvents.length - 1].event_type === '归档', '重启后末条事件仍为"归档"', `got ${persistedEvents[persistedEvents.length - 1].event_type}`)
+  const persistedReturn = persistedEvents.find((e) => e.event_type === '退回')
+  assert(persistedReturn!.detail === returnReason, '重启后退回原因仍可查询', `got ${persistedReturn!.detail}`)
+  const persistedSubmit = persistedEvents.find((e) => e.event_type === '提交')
+  const persistedSubmitMeta = JSON.parse(persistedSubmit!.metadata as string) as { version: number }
+  assert(persistedSubmitMeta.version === 2, '重启后提交版本仍可查询', `got ${persistedSubmitMeta.version}`)
+
+  // ====== 场景10: 操作人缺失校验 ======
+  console.log('\n[场景10] 操作人缺失校验')
+
+  const opTicket = ticketService.createTicket({
+    contract_name: '测试合同-操作人校验',
+    contract_amount: 200000,
+    party_a: '甲方',
+    party_b: '乙方',
+    contract_type: '采购合同',
+    clauses: [
+      { clause_title: '第一条', clause_content: '内容', is_required: true },
+    ],
+  }) as AnyRecord
+  const opTicketId = opTicket.id as string
+  const opClauses = clauseService.getClauses(opTicketId, {}) as AnyRecord[]
+
+  // 缺失操作人时各操作应拒绝，且不产生事件
+  const eventsBeforeOpCheck = (eventService.getEventsByTicketId(opTicketId) as AnyRecord[]).length
+
+  assertThrows(
+    () => ticketService.assignTicket(opTicketId, '王法务', ''),
+    '分配时缺失操作人应拒绝',
+    '操作人',
+  )
+  assertThrows(
+    () => ticketService.assignTicket(opTicketId, '王法务', '   '),
+    '分配时空白操作人应拒绝',
+    '操作人',
+  )
+  assertThrows(
+    () => ticketService.submitTicket(opTicketId, ''),
+    '提交时缺失操作人应拒绝',
+    '操作人',
+  )
+  assertThrows(
+    () => ticketService.returnTicket(opTicketId, '原因', ''),
+    '退回时缺失操作人应拒绝',
+    '操作人',
+  )
+  assertThrows(
+    () => ticketService.archiveTicket(opTicketId, ''),
+    '归档时缺失操作人应拒绝',
+    '操作人',
+  )
+  assertThrows(
+    () => clauseService.updateClause(opTicketId, opClauses[0].id as string, {
+      risk_level: '低',
+      reviewer: '',
+    }),
+    '条款修改时缺失操作人应拒绝',
+    '操作人',
+  )
+
+  const eventsAfterOpCheck = eventService.getEventsByTicketId(opTicketId) as AnyRecord[]
+  assert(
+    eventsAfterOpCheck.length === eventsBeforeOpCheck,
+    '操作人缺失时不得写入事件',
+    `expected ${eventsBeforeOpCheck}, got ${eventsAfterOpCheck.length}`
+  )
+
+  // 正常提供操作人后操作成功
+  ticketService.assignTicket(opTicketId, '王法务', '管理员A')
+  const eventsAfterAssign = eventService.getEventsByTicketId(opTicketId) as AnyRecord[]
+  assert(eventsAfterAssign.length === eventsBeforeOpCheck + 1, '提供操作人后分配成功并写入事件', `expected ${eventsBeforeOpCheck + 1}, got ${eventsAfterAssign.length}`)
+  assert(eventsAfterAssign[eventsAfterAssign.length - 1].operator === '管理员A', '正常分配事件操作者为实际分配人', `got ${eventsAfterAssign[eventsAfterAssign.length - 1].operator}`)
 
   // ====== 汇总 ======
   const passed = results.filter((r) => r.passed).length

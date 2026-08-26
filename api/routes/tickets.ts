@@ -3,6 +3,7 @@ import * as ticketService from '../services/ticketService.js'
 import * as clauseService from '../services/clauseService.js'
 import * as versionService from '../services/versionService.js'
 import * as reportService from '../services/reportService.js'
+import * as eventService from '../services/eventService.js'
 
 const router = Router()
 
@@ -48,16 +49,20 @@ router.get('/:id', (req: Request, res: Response): void => {
 
 router.put('/:id/assign', (req: Request, res: Response): void => {
   try {
-    const { assignee } = req.body
+    const { assignee, operator } = req.body
     if (!assignee) {
       res.status(400).json({ success: false, error: '请指定审阅人' })
       return
     }
-    const ticket = ticketService.assignTicket(req.params.id, assignee)
+    if (!operator) {
+      res.status(400).json({ success: false, error: '请指定操作人' })
+      return
+    }
+    const ticket = ticketService.assignTicket(req.params.id, assignee, operator)
     res.json({ success: true, data: ticket })
   } catch (error) {
     const message = error instanceof Error ? error.message : '分配工单失败'
-    const status = message.includes('不存在') ? 404 : message.includes('只能') ? 400 : 500
+    const status = message.includes('不存在') ? 404 : 400
     res.status(status).json({ success: false, error: message })
   }
 })
@@ -96,11 +101,27 @@ router.put('/:id/return', (req: Request, res: Response): void => {
 
 router.put('/:id/archive', (req: Request, res: Response): void => {
   try {
-    const ticket = ticketService.archiveTicket(req.params.id)
+    const { operator } = req.body
+    if (!operator) {
+      res.status(400).json({ success: false, error: '请指定操作人' })
+      return
+    }
+    const ticket = ticketService.archiveTicket(req.params.id, operator)
     res.json({ success: true, data: ticket })
   } catch (error) {
     const message = error instanceof Error ? error.message : '归档工单失败'
     const status = message.includes('不存在') ? 404 : 400
+    res.status(status).json({ success: false, error: message })
+  }
+})
+
+router.get('/:id/events', (req: Request, res: Response): void => {
+  try {
+    const events = eventService.getEventsByTicketId(req.params.id)
+    res.json({ success: true, data: events })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '获取工单事件失败'
+    const status = message.includes('不存在') ? 404 : 500
     res.status(status).json({ success: false, error: message })
   }
 })
