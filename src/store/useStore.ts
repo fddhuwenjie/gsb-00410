@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Ticket, Clause, ContractVersion, VersionDiff, DashboardStats, ReportData, TicketStatus, ContractType, RiskLevel, ClauseStatus } from '@/types';
+import type { Ticket, Clause, ContractVersion, VersionDiff, DashboardStats, ReportData, TicketStatus, ContractType, RiskLevel, ClauseStatus, TicketEvent } from '@/types';
 
 const API_BASE = '/api';
 
@@ -178,6 +178,7 @@ interface StoreState {
   versionDiff: VersionDiff | null;
   dashboardStats: DashboardStats | null;
   reportData: ReportData | null;
+  ticketEvents: TicketEvent[];
   loading: boolean;
   error: string | null;
 
@@ -198,6 +199,7 @@ interface StoreState {
 
   fetchDashboardStats: () => Promise<void>;
   fetchReportData: (ticketId: string) => Promise<void>;
+  fetchTicketEvents: (ticketId: string) => Promise<void>;
 
   clearError: () => void;
 }
@@ -222,6 +224,7 @@ export const useStore = create<StoreState>((set, get) => ({
   versionDiff: null,
   dashboardStats: null,
   reportData: null,
+  ticketEvents: [],
   loading: false,
   error: null,
 
@@ -425,6 +428,16 @@ export const useStore = create<StoreState>((set, get) => ({
     } catch (e) {
       const message = e instanceof Error ? e.message : '请求失败';
       set({ error: message, loading: false });
+    }
+  },
+
+  fetchTicketEvents: async (ticketId) => {
+    try {
+      const raw = await apiFetch<Record<string, unknown>[]>(`/tickets/${ticketId}/events`);
+      set({ ticketEvents: (raw || []).map((e) => transformKeys<TicketEvent>(e)) });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : '请求失败';
+      set({ error: message });
     }
   },
 
