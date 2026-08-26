@@ -1,13 +1,21 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { UserPlus, Send, RotateCcw, Archive, ChevronDown, ChevronUp, Loader2, AlertCircle, X, GitCompare, FileDown, CheckCircle2 } from 'lucide-react';
+import { UserPlus, Send, RotateCcw, Archive, ChevronDown, ChevronUp, Loader2, AlertCircle, X, GitCompare, FileDown, CheckCircle2, Clock } from 'lucide-react';
 import { useStore } from '@/store/useStore';
 import StatusBadge from '@/components/StatusBadge';
 import RiskBadge from '@/components/RiskBadge';
-import type { RiskLevel, ClauseStatus } from '@/types';
+import type { RiskLevel, ClauseStatus, TicketEventType } from '@/types';
 
 const riskLevels: RiskLevel[] = ['高', '中', '低', '无'];
 const clauseStatuses: ClauseStatus[] = ['未审阅', '已确认', '已修改', '已关闭'];
+
+const eventDotColorMap: Record<TicketEventType, string> = {
+  '分配': 'bg-purple-500',
+  '条款审阅修改': 'bg-blue-500',
+  '提交': 'bg-[#1e3a5f]',
+  '退回': 'bg-red-500',
+  '归档': 'bg-green-600',
+};
 
 const riskColorMap: Record<RiskLevel, string> = {
   '高': 'bg-red-500',
@@ -21,8 +29,8 @@ export default function ContractReview() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const {
-    currentTicket, clauses, loading, error,
-    fetchTicketById, fetchClauses, updateClause,
+    currentTicket, clauses, loading, error, ticketEvents,
+    fetchTicketById, fetchClauses, updateClause, fetchTicketEvents,
     assignTicket, submitReview, returnTicket, archiveTicket, clearError,
   } = useStore();
 
@@ -32,13 +40,17 @@ export default function ContractReview() {
   const [expandedClause, setExpandedClause] = useState<string | null>(null);
   const [showAssignModal, setShowAssignModal] = useState(false);
   const [showReturnModal, setShowReturnModal] = useState(false);
+  const [showArchiveModal, setShowArchiveModal] = useState(false);
   const [assignee, setAssignee] = useState('');
   const [returnReason, setReturnReason] = useState('');
+  const [assignOperator, setAssignOperator] = useState('');
+  const [archiveOperator, setArchiveOperator] = useState('');
 
   useEffect(() => {
     if (id) {
       fetchTicketById(id);
       fetchClauses(id);
+      fetchTicketEvents(id);
     }
   }, [id]);
 
@@ -53,10 +65,11 @@ export default function ContractReview() {
   const totalCount = clauses.length;
 
   const handleAssign = async () => {
-    if (!id || !assignee.trim()) return;
-    await assignTicket(id, assignee.trim());
+    if (!id || !assignee.trim() || !assignOperator.trim()) return;
+    await assignTicket(id, assignee.trim(), assignOperator.trim());
     setShowAssignModal(false);
     setAssignee('');
+    setAssignOperator('');
   };
 
   const handleSubmitReview = async () => {
@@ -72,8 +85,10 @@ export default function ContractReview() {
   };
 
   const handleArchive = async () => {
-    if (!id) return;
-    await archiveTicket(id);
+    if (!id || !archiveOperator.trim()) return;
+    await archiveTicket(id, archiveOperator.trim());
+    setShowArchiveModal(false);
+    setArchiveOperator('');
   };
 
   const handleClauseUpdate = async (clauseId: string, field: string, value: string) => {
@@ -137,7 +152,7 @@ export default function ContractReview() {
               </button>
             )}
             {currentTicket.status === '待确认' && (
-              <button onClick={handleArchive} className="flex items-center gap-1.5 px-3 py-2 text-sm bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors">
+              <button onClick={() => setShowArchiveModal(true)} className="flex items-center gap-1.5 px-3 py-2 text-sm bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors">
                 <Archive className="w-4 h-4" />归档
               </button>
             )}
@@ -252,6 +267,49 @@ export default function ContractReview() {
         </div>
       </div>
 
+      <div className="bg-white rounded-lg shadow-sm border border-gray-100 p-6">
+        <div className="flex items-center gap-2 mb-4">
+          <Clock className="w-5 h-5 text-[#1e3a5f]" />
+          <h2 className="text-lg font-bold text-[#1e3a5f]">工单操作时间线</h2>
+        </div>
+        {ticketEvents.length === 0 ? (
+          <div className="text-center py-8 text-gray-400 text-sm">暂无操作记录</div>
+        ) : (
+          <ol className="relative border-l border-gray-200 ml-2 space-y-6">
+            {ticketEvents.map((event) => (
+              <li key={event.id} className="ml-6">
+                <span className={`absolute -left-[7px] flex items-center justify-center w-3.5 h-3.5 rounded-full ring-4 ring-white ${eventDotColorMap[event.eventType]}`} />
+                <div className="flex flex-wrap items-center gap-2 mb-1">
+                  <span className="font-medium text-gray-800">{event.eventType}</span>
+                  {event.fromStatus && event.toStatus && (
+                    <span className="text-xs text-gray-500">
+                      {event.fromStatus} → {event.toStatus}
+                    </span>
+                  )}
+                  {event.eventType === '提交' && event.version != null && (
+                    <span className="px-1.5 py-0.5 bg-[#1e3a5f]/10 text-[#1e3a5f] text-xs rounded font-medium">
+                      版本 v{event.version}
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-gray-400 mb-1">
+                  {event.operator} · {new Date(event.occurredAt).toLocaleString()}
+                </div>
+                {event.eventType === '退回' && (
+                  <div className="mt-1 p-2 bg-red-50 border border-red-100 rounded text-sm text-red-700">
+                    <span className="font-medium">退回原因：</span>
+                    {event.detail.replace(/^退回原因：/, '')}
+                  </div>
+                )}
+                {event.eventType !== '退回' && event.detail && (
+                  <p className="text-sm text-gray-600">{event.detail}</p>
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+
       {showAssignModal && (
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 animate-fade-in" onClick={() => setShowAssignModal(false)}>
           <div className="bg-white rounded-xl shadow-xl w-full max-w-md mx-4 animate-slide-up" onClick={(e) => e.stopPropagation()}>
@@ -259,13 +317,19 @@ export default function ContractReview() {
               <h2 className="text-lg font-bold text-[#1e3a5f]">分配法务人员</h2>
               <button onClick={() => setShowAssignModal(false)} className="p-1 rounded hover:bg-gray-100"><X className="w-5 h-5" /></button>
             </div>
-            <div className="px-6 py-4">
-              <label className="block text-sm font-medium text-gray-700 mb-1">法务人员姓名</label>
-              <input value={assignee} onChange={(e) => setAssignee(e.target.value)} className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-[#1e3a5f]/20 outline-none" placeholder="请输入法务人员姓名" />
+            <div className="px-6 py-4 space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">法务人员姓名</label>
+                <input value={assignee} onChange={(e) => setAssignee(e.target.value)} className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-[#1e3a5f]/20 outline-none" placeholder="请输入法务人员姓名" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">当前操作人 <span className="text-red-500">*</span></label>
+                <input value={assignOperator} onChange={(e) => setAssignOperator(e.target.value)} className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-[#1e3a5f]/20 outline-none" placeholder="请输入操作人姓名" />
+              </div>
             </div>
             <div className="flex justify-end gap-3 px-6 py-4 border-t border-gray-100">
               <button onClick={() => setShowAssignModal(false)} className="px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 rounded-lg">取消</button>
-              <button onClick={handleAssign} className="px-4 py-2 text-sm bg-purple-600 text-white rounded-lg hover:bg-purple-700">确认分配</button>
+              <button onClick={handleAssign} disabled={!assignee.trim() || !assignOperator.trim()} className="px-4 py-2 text-sm bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed">确认分配</button>
             </div>
           </div>
         </div>
@@ -285,6 +349,25 @@ export default function ContractReview() {
             <div className="flex justify-end gap-3 px-6 py-4 border-t border-gray-100">
               <button onClick={() => setShowReturnModal(false)} className="px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 rounded-lg">取消</button>
               <button onClick={handleReturn} className="px-4 py-2 text-sm bg-red-600 text-white rounded-lg hover:bg-red-700">确认退回</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showArchiveModal && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 animate-fade-in" onClick={() => setShowArchiveModal(false)}>
+          <div className="bg-white rounded-xl shadow-xl w-full max-w-md mx-4 animate-slide-up" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100">
+              <h2 className="text-lg font-bold text-[#1e3a5f]">归档工单</h2>
+              <button onClick={() => setShowArchiveModal(false)} className="p-1 rounded hover:bg-gray-100"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="px-6 py-4">
+              <label className="block text-sm font-medium text-gray-700 mb-1">当前操作人 <span className="text-red-500">*</span></label>
+              <input value={archiveOperator} onChange={(e) => setArchiveOperator(e.target.value)} className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-[#1e3a5f]/20 outline-none" placeholder="请输入操作人姓名" />
+            </div>
+            <div className="flex justify-end gap-3 px-6 py-4 border-t border-gray-100">
+              <button onClick={() => setShowArchiveModal(false)} className="px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 rounded-lg">取消</button>
+              <button onClick={handleArchive} disabled={!archiveOperator.trim()} className="px-4 py-2 text-sm bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed">确认归档</button>
             </div>
           </div>
         </div>

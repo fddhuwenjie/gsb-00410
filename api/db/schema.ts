@@ -74,11 +74,25 @@ export function initSchema(): void {
       FOREIGN KEY (ticket_id) REFERENCES tickets(id)
     );
 
+    CREATE TABLE IF NOT EXISTS ticket_events (
+      id TEXT PRIMARY KEY,
+      ticket_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      operator TEXT NOT NULL,
+      occurred_at TEXT NOT NULL,
+      from_status TEXT,
+      to_status TEXT,
+      version INTEGER,
+      detail TEXT DEFAULT '',
+      FOREIGN KEY (ticket_id) REFERENCES tickets(id)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_clauses_ticket_version ON clauses(ticket_id, version);
     CREATE INDEX IF NOT EXISTS idx_contract_versions_ticket ON contract_versions(ticket_id);
     CREATE INDEX IF NOT EXISTS idx_return_records_ticket ON return_records(ticket_id);
     CREATE INDEX IF NOT EXISTS idx_export_indices_ticket ON export_indices(ticket_id);
     CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status);
+    CREATE INDEX IF NOT EXISTS idx_ticket_events_ticket_time ON ticket_events(ticket_id, occurred_at);
   `)
 
   // 迁移：为旧库补齐 return_records.clauses_snapshot 列
