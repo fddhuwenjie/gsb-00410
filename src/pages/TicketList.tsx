@@ -76,13 +76,18 @@ export default function TicketList() {
   };
 
   const handleArchive = async (id: string) => {
-    await archiveTicket(id);
+    const operator = prompt('请输入当前操作人姓名');
+    if (operator?.trim()) {
+      await archiveTicket(id, operator.trim());
+    }
   };
 
   const handleAssign = async (id: string) => {
     const assignee = prompt('请输入法务人员姓名');
-    if (assignee?.trim()) {
-      await assignTicket(id, assignee.trim());
+    if (!assignee?.trim()) return;
+    const operator = prompt('请输入当前操作人姓名');
+    if (operator?.trim()) {
+      await assignTicket(id, assignee.trim(), operator.trim());
     }
   };
 
