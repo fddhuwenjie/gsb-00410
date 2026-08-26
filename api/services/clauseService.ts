@@ -1,4 +1,5 @@
 import db from '../db/database.js'
+import { insertEvent } from './eventService.js'
 
 interface ClauseFilters {
   riskLevel?: string
@@ -84,15 +85,32 @@ export function updateClause(ticketId: string, clauseId: string, data: UpdateCla
 
   params.push(clauseId)
 
-  db.prepare(`UPDATE clauses SET ${fields.join(', ')} WHERE id = ?`).run(...params)
+  const toStatus =
+    ticket.status === '已分配' || ticket.status === '待确认' ? '审阅中' : (ticket.status as string)
 
-  if (ticket.status === '已分配' || ticket.status === '待确认') {
-    db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?')
-      .run('审阅中', now, ticketId)
-  } else {
-    db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?')
-      .run(now, ticketId)
-  }
+  const transaction = db.transaction(() => {
+    db.prepare(`UPDATE clauses SET ${fields.join(', ')} WHERE id = ?`).run(...params)
+
+    if (toStatus === '审阅中' && ticket.status !== '审阅中') {
+      db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?')
+        .run('审阅中', now, ticketId)
+    } else {
+      db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?')
+        .run(now, ticketId)
+    }
+
+    insertEvent({
+      ticketId,
+      eventType: '条款审阅',
+      operator: data.reviewer,
+      occurredAt: now,
+      fromStatus: ticket.status as string,
+      toStatus,
+      detail: `审阅第${clause.clause_index}条「${clause.clause_title}」`,
+    })
+  })
+
+  transaction()
 
   return db.prepare('SELECT * FROM clauses WHERE id = ?').get(clauseId)
 }

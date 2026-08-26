@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { UserPlus, Send, RotateCcw, Archive, ChevronDown, ChevronUp, Loader2, AlertCircle, X, GitCompare, FileDown, CheckCircle2 } from 'lucide-react';
+import { UserPlus, Send, RotateCcw, Archive, ChevronDown, ChevronUp, Loader2, AlertCircle, X, GitCompare, FileDown, CheckCircle2, History } from 'lucide-react';
 import { useStore } from '@/store/useStore';
 import StatusBadge from '@/components/StatusBadge';
 import RiskBadge from '@/components/RiskBadge';
-import type { RiskLevel, ClauseStatus } from '@/types';
+import type { RiskLevel, ClauseStatus, TicketEventType } from '@/types';
 
 const riskLevels: RiskLevel[] = ['高', '中', '低', '无'];
 const clauseStatuses: ClauseStatus[] = ['未审阅', '已确认', '已修改', '已关闭'];
@@ -17,13 +17,21 @@ const riskColorMap: Record<RiskLevel, string> = {
   '未审阅': 'bg-gray-300',
 };
 
+const eventStyleMap: Record<TicketEventType, { dot: string; label: string }> = {
+  '分配': { dot: 'bg-purple-500', label: '工单分配' },
+  '条款审阅': { dot: 'bg-blue-500', label: '条款审阅' },
+  '提交': { dot: 'bg-[#1e3a5f]', label: '提交审阅' },
+  '退回': { dot: 'bg-red-500', label: '退回修改' },
+  '归档': { dot: 'bg-green-600', label: '归档' },
+};
+
 export default function ContractReview() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const {
-    currentTicket, clauses, loading, error,
+    currentTicket, clauses, loading, error, ticketEvents,
     fetchTicketById, fetchClauses, updateClause,
-    assignTicket, submitReview, returnTicket, archiveTicket, clearError,
+    assignTicket, submitReview, returnTicket, archiveTicket, fetchTicketEvents, clearError,
   } = useStore();
 
   const [riskFilter, setRiskFilter] = useState<string>('');
@@ -39,8 +47,13 @@ export default function ContractReview() {
     if (id) {
       fetchTicketById(id);
       fetchClauses(id);
+      fetchTicketEvents(id);
     }
   }, [id]);
+
+  const refreshEvents = () => {
+    if (id) fetchTicketEvents(id);
+  };
 
   const filteredClauses = clauses.filter((c) => {
     if (riskFilter && c.riskLevel !== riskFilter) return false;
@@ -57,11 +70,13 @@ export default function ContractReview() {
     await assignTicket(id, assignee.trim());
     setShowAssignModal(false);
     setAssignee('');
+    refreshEvents();
   };
 
   const handleSubmitReview = async () => {
     if (!id) return;
     await submitReview(id);
+    refreshEvents();
   };
 
   const handleReturn = async () => {
@@ -69,21 +84,25 @@ export default function ContractReview() {
     await returnTicket(id, returnReason.trim());
     setShowReturnModal(false);
     setReturnReason('');
+    refreshEvents();
   };
 
   const handleArchive = async () => {
     if (!id) return;
     await archiveTicket(id);
+    refreshEvents();
   };
 
   const handleClauseUpdate = async (clauseId: string, field: string, value: string) => {
     if (!id) return;
     await updateClause(id, clauseId, { [field]: value });
+    refreshEvents();
   };
 
   const handleConfirmClause = async (clauseId: string) => {
     if (!id) return;
     await updateClause(id, clauseId, { clauseStatus: '已确认' });
+    refreshEvents();
   };
 
   if (loading && !currentTicket) {
@@ -250,6 +269,44 @@ export default function ContractReview() {
             <div className="text-center py-10 text-gray-400 text-sm">暂无匹配条款</div>
           )}
         </div>
+      </div>
+
+      <div className="bg-white rounded-lg shadow-sm border border-gray-100 p-6">
+        <div className="flex items-center gap-2 mb-4">
+          <History className="w-4 h-4 text-[#1e3a5f]" />
+          <h2 className="text-base font-bold text-[#1e3a5f]">操作时间线</h2>
+        </div>
+        {ticketEvents.length === 0 ? (
+          <div className="text-sm text-gray-400">暂无操作记录</div>
+        ) : (
+          <ol className="relative border-l border-gray-200 ml-2 space-y-4">
+            {ticketEvents.map((event) => {
+              const style = eventStyleMap[event.eventType] || { dot: 'bg-gray-400', label: event.eventType };
+              return (
+                <li key={event.id} className="ml-4">
+                  <span className={`absolute -left-1.5 mt-1.5 w-3 h-3 rounded-full ${style.dot}`} />
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <span className="font-medium text-gray-800">{style.label}</span>
+                    {event.fromStatus && event.toStatus && event.fromStatus !== event.toStatus && (
+                      <span className="text-xs text-gray-500">{event.fromStatus} → {event.toStatus}</span>
+                    )}
+                    <span className="text-xs text-gray-400">操作者：{event.operator}</span>
+                    <span className="text-xs text-gray-400">{new Date(event.occurredAt).toLocaleString()}</span>
+                  </div>
+                  {event.eventType === '退回' && event.detail && (
+                    <p className="mt-1 text-sm text-red-600">退回原因:{event.detail}</p>
+                  )}
+                  {event.eventType === '提交' && event.detail && (
+                    <p className="mt-1 text-sm text-gray-600">版本:{event.detail.replace('提交第', '第')}</p>
+                  )}
+                  {event.eventType !== '退回' && event.eventType !== '提交' && event.detail && (
+                    <p className="mt-1 text-sm text-gray-500">{event.detail}</p>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        )}
       </div>
 
       {showAssignModal && (

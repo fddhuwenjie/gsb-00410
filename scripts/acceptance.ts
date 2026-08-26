@@ -2,7 +2,10 @@ import * as ticketService from '../api/services/ticketService.js'
 import * as clauseService from '../api/services/clauseService.js'
 import * as reportService from '../api/services/reportService.js'
 import * as dashboardService from '../api/services/dashboardService.js'
+import * as eventService from '../api/services/eventService.js'
 import db from '../api/db/database.js'
+import '../api/db/schema.js'
+import Database from 'better-sqlite3'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -47,6 +50,7 @@ async function main() {
 
   // 清空所有表，确保每次验收测试干净
   db.exec(`
+    DELETE FROM ticket_events;
     DELETE FROM export_indices;
     DELETE FROM return_records;
     DELETE FROM contract_versions;
@@ -373,6 +377,119 @@ async function main() {
   // 导出文件在磁盘上仍然存在
   const exportFilesAfter = fs.readdirSync(exportsDir).filter((f) => f.endsWith('.json'))
   assert(exportFilesAfter.length >= exportFilesBefore.length, '重启后导出文件仍在磁盘上', 'Export files missing after re-query')
+
+  // ====== 场景9: 工单操作时间线 ======
+  console.log('\n[场景9] 工单操作时间线')
+
+  const timelineTicket = ticketService.createTicket({
+    contract_name: '测试合同-时间线',
+    contract_amount: 300000,
+    party_a: '甲方公司',
+    party_b: '乙方公司',
+    contract_type: '服务合同',
+    clauses: [{ clause_title: '第一条', clause_content: '必审条款', is_required: true }],
+  }) as AnyRecord
+  const timelineTicketId = timelineTicket.id as string
+
+  // 分配 -> 记录"分配"事件
+  ticketService.assignTicket(timelineTicketId, '赵法务')
+
+  // 必审条款未审阅，提交失败 -> 不得留下事件
+  assertThrows(() => ticketService.submitTicket(timelineTicketId, '测试人员'), '时间线：必审未完成提交失败', '必审条款未审阅')
+  let events = eventService.getTicketEvents(timelineTicketId) as AnyRecord[]
+  assert(events.length === 1 && events[0].event_type === '分配', '时间线：失败的提交不留下事件', `expected 1 event, got ${events.length}`)
+
+  // 条款审阅修改（高风险未关闭状态）-> 记录"条款审阅"事件
+  const timelineClause = (clauseService.getClauses(timelineTicketId, {}) as AnyRecord[])[0]
+  clauseService.updateClause(timelineTicketId, timelineClause.id as string, {
+    risk_level: '高',
+    review_opinion: '存在风险',
+    responsible_party: '赵法务',
+    clause_status: '已确认',
+    reviewer: '赵法务',
+  })
+
+  // 提交成功 -> 记录"提交"事件，含版本
+  ticketService.submitTicket(timelineTicketId, '测试人员')
+
+  // 高风险未关闭，归档失败 -> 不得留下事件
+  assertThrows(() => ticketService.archiveTicket(timelineTicketId), '时间线：高风险未关闭归档失败', '高风险条款未关闭')
+  events = eventService.getTicketEvents(timelineTicketId) as AnyRecord[]
+  assert(events.length === 3, '时间线：失败的归档不留下事件', `expected 3 events, got ${events.length}`)
+
+  // 退回 -> 记录"退回"事件，含原因
+  ticketService.returnTicket(timelineTicketId, '风险条款需补充说明', '王法务')
+
+  // 退回后未修改直接提交失败 -> 不得留下事件
+  assertThrows(() => ticketService.submitTicket(timelineTicketId, '测试人员'), '时间线：退回后未修改提交失败', '退回后未做任何修改')
+  events = eventService.getTicketEvents(timelineTicketId) as AnyRecord[]
+  assert(events.length === 4, '时间线：退回后未修改提交失败不留下事件', `expected 4 events, got ${events.length}`)
+
+  // 修改条款（关闭高风险）-> 提交 -> 归档
+  const timelineClauseV2 = (clauseService.getClauses(timelineTicketId, {}) as AnyRecord[])[0]
+  clauseService.updateClause(timelineTicketId, timelineClauseV2.id as string, {
+    risk_level: '高',
+    review_opinion: '已协商解决',
+    responsible_party: '赵法务',
+    clause_status: '已关闭',
+    reviewer: '赵法务',
+  })
+  ticketService.submitTicket(timelineTicketId, '测试人员')
+  ticketService.archiveTicket(timelineTicketId)
+
+  // 归档后禁止继续修改 -> 不得留下事件
+  assertThrows(() => ticketService.assignTicket(timelineTicketId, '新法务'), '时间线：归档后分配失败', '已归档')
+  assertThrows(() => ticketService.returnTicket(timelineTicketId, '原因', '测试'), '时间线：归档后退回失败', '已归档')
+  assertThrows(() => ticketService.submitTicket(timelineTicketId, '测试'), '时间线：归档后提交失败', '已归档')
+  const archivedClause = (clauseService.getClauses(timelineTicketId, {}) as AnyRecord[])[0]
+  assertThrows(
+    () =>
+      clauseService.updateClause(timelineTicketId, archivedClause.id as string, {
+        risk_level: '低',
+        review_opinion: '尝试修改',
+        responsible_party: '测试',
+        clause_status: '已修改',
+        reviewer: '测试',
+      }),
+    '时间线：归档后修改条款失败',
+    '已归档',
+  )
+
+  events = eventService.getTicketEvents(timelineTicketId) as AnyRecord[]
+  const eventTypes = events.map((e) => e.event_type)
+  const expectedTypes = ['分配', '条款审阅', '提交', '退回', '条款审阅', '提交', '归档']
+  assert(
+    JSON.stringify(eventTypes) === JSON.stringify(expectedTypes),
+    '时间线：事件按时间顺序完整记录',
+    `expected ${JSON.stringify(expectedTypes)}, got ${JSON.stringify(eventTypes)}`,
+  )
+
+  const occurredAts = events.map((e) => e.occurred_at as string)
+  const isTimeOrdered = occurredAts.every((t, i) => i === 0 || occurredAts[i - 1] <= t)
+  assert(isTimeOrdered, '时间线：发生时间单调递增', `occurred_at not ordered: ${occurredAts.join(',')}`)
+
+  const firstSubmit = events.find((e) => e.event_type === '提交')!
+  assert(firstSubmit.detail === '提交第2版', '时间线：提交事件包含对应版本', `expected 提交第2版, got ${firstSubmit.detail}`)
+  const returnEvent = events.find((e) => e.event_type === '退回')!
+  assert(returnEvent.detail === '风险条款需补充说明', '时间线：退回事件包含原因', `expected 风险条款需补充说明, got ${returnEvent.detail}`)
+  assert(
+    events.every((e) => e.ticket_id === timelineTicketId && e.operator && e.occurred_at && e.from_status && e.to_status),
+    '时间线：事件包含工单编号/操作者/时间/前后状态',
+    'event fields incomplete',
+  )
+
+  // 模拟服务重启：用全新连接读取同一数据库文件
+  const dbFilePath = path.resolve(__dirname, '..', 'data', 'contract-review.db')
+  const reopenedDb = new Database(dbFilePath, { readonly: true })
+  const eventsAfterRestart = reopenedDb
+    .prepare('SELECT * FROM ticket_events WHERE ticket_id = ? ORDER BY occurred_at ASC, rowid ASC')
+    .all(timelineTicketId) as AnyRecord[]
+  reopenedDb.close()
+  assert(
+    eventsAfterRestart.length === events.length && eventsAfterRestart[3].detail === '风险条款需补充说明',
+    '时间线：服务重启后事件记录仍可查询',
+    `expected ${events.length} events after restart, got ${eventsAfterRestart.length}`,
+  )
 
   // ====== 汇总 ======
   const passed = results.filter((r) => r.passed).length

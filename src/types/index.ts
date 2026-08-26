@@ -86,3 +86,16 @@ export interface VersionDiff {
   modified: Array<{ v1: Clause; v2: Clause }>;
   unchanged: Clause[];
 }
+
+export type TicketEventType = '分配' | '条款审阅' | '提交' | '退回' | '归档';
+
+export interface TicketEvent {
+  id: string;
+  ticketId: string;
+  eventType: TicketEventType;
+  operator: string;
+  occurredAt: string;
+  fromStatus: TicketStatus | null;
+  toStatus: TicketStatus | null;
+  detail: string;
+}

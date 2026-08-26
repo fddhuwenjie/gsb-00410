@@ -1,5 +1,6 @@
 import db from '../db/database.js'
 import { v4 as uuidv4 } from 'uuid'
+import { insertEvent } from './eventService.js'
 
 interface TicketFilters {
   status?: string
@@ -132,9 +133,23 @@ export function assignTicket(id: string, assignee: string) {
   if (ticket.status !== '新建') throw new Error('只有新建状态的工单才能分配')
 
   const now = new Date().toISOString()
-  db.prepare('UPDATE tickets SET assignee = ?, status = ?, updated_at = ? WHERE id = ?')
-    .run(assignee, '已分配', now, id)
 
+  const transaction = db.transaction(() => {
+    db.prepare('UPDATE tickets SET assignee = ?, status = ?, updated_at = ? WHERE id = ?')
+      .run(assignee, '已分配', now, id)
+
+    insertEvent({
+      ticketId: id,
+      eventType: '分配',
+      operator: assignee,
+      occurredAt: now,
+      fromStatus: ticket.status as string,
+      toStatus: '已分配',
+      detail: `分配给 ${assignee}`,
+    })
+  })
+
+  transaction()
   return getTicketById(id)
 }
 
@@ -231,6 +246,16 @@ export function submitTicket(id: string, submittedBy: string) {
     db.prepare(
       'UPDATE tickets SET status = ?, current_version = ?, updated_at = ?, returned_at = NULL, return_reason = NULL WHERE id = ?'
     ).run('待确认', newVersion, now, id)
+
+    insertEvent({
+      ticketId: id,
+      eventType: '提交',
+      operator: submittedBy,
+      occurredAt: now,
+      fromStatus: ticket.status as string,
+      toStatus: '待确认',
+      detail: `提交第${newVersion}版`,
+    })
   })
 
   transaction()
@@ -265,6 +290,16 @@ export function returnTicket(id: string, reason: string, returnedBy: string) {
     db.prepare(
       'INSERT INTO return_records (id, ticket_id, from_version, reason, returned_at, returned_by, clauses_snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(uuidv4(), id, ticket.current_version, reason, now, returnedBy, JSON.stringify(currentClauses))
+
+    insertEvent({
+      ticketId: id,
+      eventType: '退回',
+      operator: returnedBy,
+      occurredAt: now,
+      fromStatus: ticket.status as string,
+      toStatus: '已退回',
+      detail: reason,
+    })
   })
 
   transaction()
@@ -287,8 +322,22 @@ export function archiveTicket(id: string) {
   }
 
   const now = new Date().toISOString()
-  db.prepare('UPDATE tickets SET status = ?, archived_at = ?, updated_at = ? WHERE id = ?')
-    .run('已归档', now, now, id)
 
+  const transaction = db.transaction(() => {
+    db.prepare('UPDATE tickets SET status = ?, archived_at = ?, updated_at = ? WHERE id = ?')
+      .run('已归档', now, now, id)
+
+    insertEvent({
+      ticketId: id,
+      eventType: '归档',
+      operator: '系统',
+      occurredAt: now,
+      fromStatus: ticket.status as string,
+      toStatus: '已归档',
+      detail: '归档成功',
+    })
+  })
+
+  transaction()
   return getTicketById(id)
 }
