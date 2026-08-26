@@ -1,5 +1,6 @@
 import db from '../db/database.js'
 import { v4 as uuidv4 } from 'uuid'
+import { insertEvent } from './eventService.js'
 
 interface TicketFilters {
   status?: string
@@ -125,22 +126,40 @@ export function createTicket(data: CreateTicketData) {
   return getTicketById(ticketId)
 }
 
-export function assignTicket(id: string, assignee: string) {
+export function assignTicket(id: string, assignee: string, operator: string) {
   const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(id) as Record<string, unknown> | undefined
   if (!ticket) throw new Error('工单不存在')
+  if (!operator || !operator.trim()) throw new Error('请指定分配操作人')
   if (ticket.status === '已归档') throw new Error('已归档的合同不能分配')
   if (ticket.status !== '新建') throw new Error('只有新建状态的工单才能分配')
 
   const now = new Date().toISOString()
-  db.prepare('UPDATE tickets SET assignee = ?, status = ?, updated_at = ? WHERE id = ?')
-    .run(assignee, '已分配', now, id)
+  const fromStatus = ticket.status as string
+  const operatorName = operator.trim()
 
+  const transaction = db.transaction(() => {
+    db.prepare('UPDATE tickets SET assignee = ?, status = ?, updated_at = ? WHERE id = ?')
+      .run(assignee, '已分配', now, id)
+
+    insertEvent({
+      ticketId: id,
+      eventType: '分配',
+      operator: operatorName,
+      fromStatus,
+      toStatus: '已分配',
+      detail: { note: `${operatorName} 将工单分配给 ${assignee}`, assignee },
+      createdAt: now,
+    })
+  })
+
+  transaction()
   return getTicketById(id)
 }
 
 export function submitTicket(id: string, submittedBy: string) {
   const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(id) as Record<string, unknown> | undefined
   if (!ticket) throw new Error('工单不存在')
+  if (!submittedBy || !submittedBy.trim()) throw new Error('请指定提交操作人')
 
   if (ticket.status === '已归档') {
     throw new Error('已归档的合同不能继续修改和提交')
@@ -231,6 +250,16 @@ export function submitTicket(id: string, submittedBy: string) {
     db.prepare(
       'UPDATE tickets SET status = ?, current_version = ?, updated_at = ?, returned_at = NULL, return_reason = NULL WHERE id = ?'
     ).run('待确认', newVersion, now, id)
+
+    insertEvent({
+      ticketId: id,
+      eventType: '提交',
+      operator: submittedBy,
+      fromStatus: ticket.status as string,
+      toStatus: '待确认',
+      detail: { note: `提交第${newVersion}版`, version: newVersion },
+      createdAt: now,
+    })
   })
 
   transaction()
@@ -240,6 +269,7 @@ export function submitTicket(id: string, submittedBy: string) {
 export function returnTicket(id: string, reason: string, returnedBy: string) {
   const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(id) as Record<string, unknown> | undefined
   if (!ticket) throw new Error('工单不存在')
+  if (!returnedBy || !returnedBy.trim()) throw new Error('请指定退回操作人')
 
   if (ticket.status === '已归档') {
     throw new Error('已归档的合同不能退回')
@@ -257,6 +287,8 @@ export function returnTicket(id: string, reason: string, returnedBy: string) {
 
   const now = new Date().toISOString()
 
+  const fromStatus = ticket.status as string
+
   const transaction = db.transaction(() => {
     db.prepare(
       'UPDATE tickets SET status = ?, returned_at = ?, return_reason = ?, updated_at = ? WHERE id = ?'
@@ -265,15 +297,26 @@ export function returnTicket(id: string, reason: string, returnedBy: string) {
     db.prepare(
       'INSERT INTO return_records (id, ticket_id, from_version, reason, returned_at, returned_by, clauses_snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(uuidv4(), id, ticket.current_version, reason, now, returnedBy, JSON.stringify(currentClauses))
+
+    insertEvent({
+      ticketId: id,
+      eventType: '退回',
+      operator: returnedBy,
+      fromStatus,
+      toStatus: '已退回',
+      detail: { note: `退回修改：${reason}`, reason, fromVersion: currentVersion },
+      createdAt: now,
+    })
   })
 
   transaction()
   return getTicketById(id)
 }
 
-export function archiveTicket(id: string) {
+export function archiveTicket(id: string, operator: string) {
   const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(id) as Record<string, unknown> | undefined
   if (!ticket) throw new Error('工单不存在')
+  if (!operator || !operator.trim()) throw new Error('请指定归档操作人')
   if (ticket.status === '已归档') throw new Error('合同已归档，无需重复操作')
   if (ticket.status !== '待确认') throw new Error('只有待确认状态的工单才能归档')
 
@@ -287,8 +330,24 @@ export function archiveTicket(id: string) {
   }
 
   const now = new Date().toISOString()
-  db.prepare('UPDATE tickets SET status = ?, archived_at = ?, updated_at = ? WHERE id = ?')
-    .run('已归档', now, now, id)
+  const fromStatus = ticket.status as string
+  const operatorName = operator.trim()
 
+  const transaction = db.transaction(() => {
+    db.prepare('UPDATE tickets SET status = ?, archived_at = ?, updated_at = ? WHERE id = ?')
+      .run('已归档', now, now, id)
+
+    insertEvent({
+      ticketId: id,
+      eventType: '归档',
+      operator: operatorName,
+      fromStatus,
+      toStatus: '已归档',
+      detail: { note: `${operatorName} 归档合同（第${currentVersion}版）`, version: currentVersion },
+      createdAt: now,
+    })
+  })
+
+  transaction()
   return getTicketById(id)
 }

@@ -65,6 +65,30 @@ export interface ExportIndex {
   exportedAt: string;
 }
 
+export type TicketEventType = '分配' | '条款审阅' | '提交' | '退回' | '归档';
+
+export interface TicketEvent {
+  id: string;
+  ticketId: string;
+  eventType: TicketEventType;
+  operator: string;
+  fromStatus: string | null;
+  toStatus: string | null;
+  detail: string;
+  createdAt: string;
+}
+
+export interface TicketEventDetail {
+  note?: string;
+  assignee?: string;
+  clauseIndex?: number;
+  clauseTitle?: string;
+  changes?: string[];
+  version?: number;
+  fromVersion?: number;
+  reason?: string;
+}
+
 export interface DashboardStats {
   totalTickets: number;
   statusDistribution: Record<TicketStatus, number>;
