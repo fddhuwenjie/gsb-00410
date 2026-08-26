@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
-import { Scale, FileText, Search, BarChart3, GitCompare, FileDown, Menu, X } from 'lucide-react';
+import { Scale, FileText, Search, BarChart3, GitCompare, FileDown, Menu, X, User } from 'lucide-react';
+import { useStore } from '@/store/useStore';
 
 const navItems = [
   { to: '/', icon: FileText, label: '工单管理' },
@@ -12,6 +13,7 @@ const navItems = [
 
 export default function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const { operator, setOperator } = useStore();
 
   return (
     <div className="flex h-screen overflow-hidden bg-[#f8f9fa]">
@@ -57,6 +59,17 @@ export default function Layout() {
             {sidebarOpen ? <X className="w-5 h-5 text-gray-600" /> : <Menu className="w-5 h-5 text-gray-600" />}
           </button>
           <div className="ml-4 text-sm text-gray-500">法律合同条款审阅工单管理系统</div>
+          <div className="ml-auto flex items-center gap-2">
+            <User className="w-4 h-4 text-gray-400" />
+            <input
+              value={operator}
+              onChange={(e) => setOperator(e.target.value)}
+              placeholder="请输入当前操作人"
+              className={`w-44 px-3 py-1.5 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-[#1e3a5f]/20 ${
+                operator ? 'border-gray-200' : 'border-red-300 bg-red-50'
+              }`}
+            />
+          </div>
         </header>
         <main className="flex-1 overflow-auto p-6">
           <Outlet />

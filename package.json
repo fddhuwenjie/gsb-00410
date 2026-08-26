@@ -11,7 +11,8 @@
     "check": "tsc --noEmit",
     "server:dev": "nodemon",
     "dev": "concurrently \"npm run client:dev\" \"npm run server:dev\"",
-    "acceptance": "tsx scripts/acceptance.ts"
+    "acceptance": "tsx scripts/acceptance.ts",
+    "restart-test": "tsx scripts/restart-test.ts"
   },
   "dependencies": {
     "clsx": "^2.1.1",

@@ -5,7 +5,18 @@ function columnExists(tableName: string, columnName: string): boolean {
   return rows.some(r => r.name === columnName)
 }
 
+function tableExists(tableName: string): boolean {
+  const row = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(tableName)
+  return !!row
+}
+
 export function initSchema(): void {
+  // 迁移：旧版 ticket_events 表（from_status/to_status/created_at）升级为新结构，保留历史数据
+  const needsEventMigration = tableExists('ticket_events') && !columnExists('ticket_events', 'occurred_at')
+  if (needsEventMigration) {
+    db.exec('ALTER TABLE ticket_events RENAME TO ticket_events_old')
+  }
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS tickets (
       id TEXT PRIMARY KEY,
@@ -74,16 +85,40 @@ export function initSchema(): void {
       FOREIGN KEY (ticket_id) REFERENCES tickets(id)
     );
 
+    CREATE TABLE IF NOT EXISTS ticket_events (
+      id TEXT PRIMARY KEY,
+      ticket_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      operator TEXT NOT NULL,
+      occurred_at TEXT NOT NULL,
+      before_status TEXT,
+      after_status TEXT,
+      detail TEXT NOT NULL DEFAULT '',
+      metadata TEXT NOT NULL DEFAULT '{}',
+      FOREIGN KEY (ticket_id) REFERENCES tickets(id)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_clauses_ticket_version ON clauses(ticket_id, version);
     CREATE INDEX IF NOT EXISTS idx_contract_versions_ticket ON contract_versions(ticket_id);
     CREATE INDEX IF NOT EXISTS idx_return_records_ticket ON return_records(ticket_id);
     CREATE INDEX IF NOT EXISTS idx_export_indices_ticket ON export_indices(ticket_id);
     CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status);
+    CREATE INDEX IF NOT EXISTS idx_ticket_events_ticket_time ON ticket_events(ticket_id, occurred_at);
   `)
 
   // 迁移：为旧库补齐 return_records.clauses_snapshot 列
   if (!columnExists('return_records', 'clauses_snapshot')) {
     db.exec('ALTER TABLE return_records ADD COLUMN clauses_snapshot TEXT')
+  }
+
+  // 迁移：将旧版 ticket_events 数据复制到新表后删除旧表
+  if (needsEventMigration) {
+    db.exec(`
+      INSERT INTO ticket_events (id, ticket_id, event_type, operator, occurred_at, before_status, after_status, detail, metadata)
+      SELECT id, ticket_id, event_type, operator, created_at, from_status, to_status, detail, '{}'
+      FROM ticket_events_old;
+      DROP TABLE ticket_events_old;
+    `)
   }
 }
 

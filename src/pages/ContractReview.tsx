@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { UserPlus, Send, RotateCcw, Archive, ChevronDown, ChevronUp, Loader2, AlertCircle, X, GitCompare, FileDown, CheckCircle2 } from 'lucide-react';
+import { UserPlus, Send, RotateCcw, Archive, ChevronDown, ChevronUp, Loader2, AlertCircle, X, GitCompare, FileDown, CheckCircle2, History, Pencil, UserCheck } from 'lucide-react';
 import { useStore } from '@/store/useStore';
 import StatusBadge from '@/components/StatusBadge';
 import RiskBadge from '@/components/RiskBadge';
-import type { RiskLevel, ClauseStatus } from '@/types';
+import type { RiskLevel, ClauseStatus, TicketEvent, TicketEventType } from '@/types';
 
 const riskLevels: RiskLevel[] = ['高', '中', '低', '无'];
 const clauseStatuses: ClauseStatus[] = ['未审阅', '已确认', '已修改', '已关闭'];
@@ -17,13 +17,35 @@ const riskColorMap: Record<RiskLevel, string> = {
   '未审阅': 'bg-gray-300',
 };
 
+const eventIconMap: Record<TicketEventType, typeof UserPlus> = {
+  '分配': UserCheck,
+  '条款审阅修改': Pencil,
+  '提交': Send,
+  '退回': RotateCcw,
+  '归档': Archive,
+};
+
+const eventColorMap: Record<TicketEventType, string> = {
+  '分配': 'bg-purple-500',
+  '条款审阅修改': 'bg-blue-500',
+  '提交': 'bg-[#1e3a5f]',
+  '退回': 'bg-red-500',
+  '归档': 'bg-green-500',
+};
+
+function formatEventTime(iso: string): string {
+  const d = new Date(iso);
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 export default function ContractReview() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const {
-    currentTicket, clauses, loading, error,
+    currentTicket, clauses, events, loading, error,
     fetchTicketById, fetchClauses, updateClause,
-    assignTicket, submitReview, returnTicket, archiveTicket, clearError,
+    assignTicket, submitReview, returnTicket, archiveTicket, fetchTicketEvents, clearError,
   } = useStore();
 
   const [riskFilter, setRiskFilter] = useState<string>('');
@@ -39,6 +61,7 @@ export default function ContractReview() {
     if (id) {
       fetchTicketById(id);
       fetchClauses(id);
+      fetchTicketEvents(id);
     }
   }, [id]);
 
@@ -250,6 +273,53 @@ export default function ContractReview() {
             <div className="text-center py-10 text-gray-400 text-sm">暂无匹配条款</div>
           )}
         </div>
+      </div>
+
+      <div className="bg-white rounded-lg shadow-sm border border-gray-100 p-6">
+        <div className="flex items-center gap-2 mb-5">
+          <History className="w-5 h-5 text-[#1e3a5f]" />
+          <h2 className="text-base font-bold text-[#1e3a5f]">工单操作时间线</h2>
+        </div>
+        {events.length === 0 ? (
+          <div className="text-center py-8 text-gray-400 text-sm">暂无操作记录</div>
+        ) : (
+          <div className="relative">
+            <div className="absolute left-[15px] top-2 bottom-2 w-0.5 bg-gray-100" />
+            <div className="space-y-5">
+              {events.map((event: TicketEvent) => {
+                const Icon = eventIconMap[event.eventType] || History;
+                const color = eventColorMap[event.eventType] || 'bg-gray-400';
+                return (
+                  <div key={event.id} className="relative flex gap-4 pl-0">
+                    <div className={`relative z-10 flex-shrink-0 w-8 h-8 rounded-full ${color} flex items-center justify-center text-white shadow-sm`}>
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <div className="flex-1 pt-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-medium text-gray-800 text-sm">{event.eventType}</span>
+                        <span className="text-xs text-gray-400">·</span>
+                        <span className="text-xs text-gray-500">{event.operator}</span>
+                        {event.beforeStatus && event.afterStatus && (
+                          <span className="text-xs text-gray-400">
+                            {event.beforeStatus} → {event.afterStatus}
+                          </span>
+                        )}
+                      </div>
+                      {event.detail && (
+                        <p className={`text-sm mt-1 ${event.eventType === '退回' ? 'text-red-600 bg-red-50 inline-block px-2 py-0.5 rounded' : 'text-gray-600'}`}>
+                          {event.eventType === '提交' && event.metadata.version
+                            ? `提交第 v${event.metadata.version} 版`
+                            : event.detail}
+                        </p>
+                      )}
+                      <p className="text-xs text-gray-400 mt-1">{formatEventTime(event.occurredAt)}</p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {showAssignModal && (
